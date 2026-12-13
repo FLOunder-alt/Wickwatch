@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Midnight Midway</title>
+<style>
+:root{--night:#2a1140;--stone:#6b2d6e;--flame:#ffd23f;--wax:#fff3e0}
+body{margin:0 auto;max-width:920px;padding:12px;background:var(--night);color:var(--wax);font:16px/1.45 Georgia,serif}
+h1{color:var(--flame);margin:0 0 8px;font-weight:400;font-size:2rem}
+canvas{width:100%;background:#0b0d1c;border:3px solid var(--stone);border-radius:12px;touch-action:none}
+button,input{font:inherit;padding:9px 14px;margin:3px;border-radius:6px;border:1px solid var(--stone);background:var(--stone);color:var(--wax)}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--flame)}
+#mini{position:relative;height:220px;background:#4a1d5c;border-radius:12px;text-align:center}
+</style>
+<h1>Midnight Midway</h1>
+<div id="join">
+  <p>Close up the funfair before the Gremlins bonk everyone.</p>
+  <input id="name" placeholder="Your name" maxlength="12">
+  <input id="room" placeholder="Room code (blank = new)" maxlength="4">
+  <button id="go">Clock in</button>
+  <p id="err" role="alert"></p>
+</div>
+<div id="game" hidden>
+  <div id="top"></div>
+  <canvas id="cv" width="900" height="600"></canvas>
+  <div id="mini" hidden></div>
+  <div id="btns"></div>
+  <div id="panel"></div>
+  <form id="chat" hidden><input id="msg" maxlength="120" placeholder="Say something"><button>Send</button></form>
+  <div id="log" aria-live="polite"></div>
+</div>
+<script>
+const $ = id => document.getElementById(id), cx = $('cv').getContext('2d');
+const COLORS = ['#e4572e','#4f9dde','#7bc96f','#f2c14e','#b57edc','#ff8fb1','#4fd1c5','#f0f0f0','#a9744f','#8a93a8'];
+let map, S, es, last = '0,0', keys = {}, point = null;
+
+const act = m => fetch('/act', {method:'POST', body:JSON.stringify({...m, room:map.code, key:map.key})});
+const set = (id,html) => { const e = $(id); if (e.h !== html) e.innerHTML = e.h = html; };
+
+$('go').onclick = () => {
+  es = new EventSource(`/events?name=${encodeURIComponent($('name').value)}&room=${encodeURIComponent($('room').value)}`);
+  es.onmessage = e => {
+    const d = JSON.parse(e.data);
+    if (d.error) { es.close(); $('err').textContent = d.error; return; }
+    if (d.hello) { map = d.hello; $('join').hidden = true; $('game').hidden = false; return; }
+    if (d.job!=null) return mini(d.job);
+    S = d; ui(); if (d.phase!=='play') closeMini();
+  };
+  es.onerror = () => { es.close(); $('join').hidden = false; $('game').hidden = true; $('err').textContent = 'Connection lost. Join again.'; };
+};
+
+const btn = (a,label,id='') => `<button data-a="${a}" data-id="${id}">${label}</button>`;
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-a]');
+  if (b) act({type:b.dataset.a, id:+b.dataset.id});
+});
+$('chat').onsubmit = e => { e.preventDefault(); act({type:'chat', text:$('msg').value}); $('msg').value = ''; };
+
+function ui() {
+  const me = S.me, idle = S.phase==='lobby' || S.phase==='over', snuf = me.role==='snuffer';
+  set('top', idle ? `Room <b>${S.code}</b>. Share this code with friends. ${S.players.length}/10 players.` :
+    `You are a <b>${snuf ? 'Gremlin' : 'Carny'}</b>${me.alive ? '' : ' (ghost)'}. Jobs left: ${S.left}. ` +
+    (snuf ? `Bonk ready in ${me.cd}s.` : `Your jobs: ${me.chores.map(r => map.NAMES[r]).join(', ') || 'done'}.`) + (me.busy ? ' <b>Working…</b>' : ''));
+  set('btns', idle ? (S.you===S.host ? btn('bot','Add bot')+btn('start','Start game') : 'Waiting for the host to start.') :
+    S.phase!=='play' ? '' : btn('use','Use (E)') + btn('report','Report (R)') +
+    (snuf && me.alive ? btn('snuff','Bonk (Q)')+btn('passage','Trapdoor (V)')+btn('blackout','Lights out (B)')+btn('ride','Runaway wheel (F)')+btn('mask','Disguise (G)') : ''));
+  const list = S.players.map(p => {
+    const label = p.name + (p.id===S.you ? ' (you)' : '') + (p.snuffer ? ', Gremlin' : '') + (p.alive ? '' : ', out') + (p.voted && S.phase==='council' ? ' ✓' : '');
+    return S.phase==='council' && me.alive && p.alive ? btn('vote','Vote '+label,p.id) : `<span style="color:${COLORS[(p.id-1)%10]}">● ${label}</span> `;
+  }).join('');
+  set('panel', S.phase==='play' ? '' : (S.phase==='council' ? `<p>Council. <span>Vote before time runs out.</span></p>${me.alive ? btn('vote','Skip vote',0) : ''}` : '') + list);
+  if (S.phase==='council') $('top').textContent = `Council ends in ${S.t}s`, $('top').h = null;
+  $('chat').hidden = S.phase==='play';
+  set('log', S.log.map(t => `<div>${t}</div>`).join(''));
+}
+
+const HATS = ['🎩','🧢','👑','🎀','⛑️','🎓','👒','🪖','🌸','🍄'];
+const FLOOR = ['#3d5a80','#8d2f45','#2f6f73','#3b2f5c','#7a4b8f','#a9632c','#1f6391','#2d2d63','#55602f'];
+const DECOR = ['🪞','🎪','🎡','👻','🎠','🍿','💦','🕹️','⚡'];
+const shown = {};
+
+function emoji(e,x,y,size) { cx.font = size+'px serif'; cx.fillStyle = '#fff'; cx.fillText(e,x,y); }
+function circle(x,y,r,c) { cx.fillStyle = c; cx.beginPath(); cx.arc(x,y,r,0,7); cx.fill(); }
+
+function figure(p,t) {
+  const s = shown[p.id] ||= [...p.pos], dx = p.pos[0]-s[0], dy = p.pos[1]-s[1];
+  s[0] += Math.abs(dx)>200 ? dx : dx*.25; s[1] += Math.abs(dy)>200 ? dy : dy*.25;
+  const [x,y] = s, step = Math.hypot(dx,dy)>3 ? Math.sin(t/70)*6 : 0;
+  cx.globalAlpha = p.alive ? 1 : .45;
+  circle(x-10,y+22+step,8,'#1b0b2a'); circle(x+10,y+22-step,8,'#1b0b2a');
+  circle(x,y,25,'#1b0b2a'); circle(x,y,21,COLORS[(p.look-1)%10]);
+  for (const ex of [-8,8]) { circle(x+ex,y-4,7,'#fff'); circle(x+ex+Math.sign(dx),y-3,3,'#000'); }
+  emoji(HATS[(p.look-1)%10],x,y-20,28);
+  cx.font = 'bold 15px sans-serif'; cx.fillText(p.name,x,y-50); cx.globalAlpha = 1;
+}
+
+function draw(t) {
+  const [mx,my] = shown[S.you] || S.me.pos, rooms = [...map.ROOMS,...map.HALLS];
+  cx.clearRect(0,0,900,600); cx.textAlign = 'center';
+  cx.save(); cx.translate(450-mx,300-my);
+  cx.strokeStyle = '#ffd23f'; cx.lineWidth = 16; rooms.forEach(r => cx.strokeRect(...r));
+  map.HALLS.forEach(r => { cx.fillStyle = '#5b4038'; cx.fillRect(...r); });
+  map.ROOMS.forEach((r,i) => {
+    cx.fillStyle = FLOOR[i]; cx.fillRect(...r);
+    const [x,y] = map.C[i];
+    for (let k=3;k>0;k--) circle(x,y,k*40,'rgba(255,255,255,.05)');
+    emoji(DECOR[i],x-70,y+20+Math.sin(t/400+i)*6,100);
+    const speed = i===2 ? (S.ride ? 150 : 900) : i===4 ? 1200 : 6000;
+    for (let k=0;k<6;k++) { const a = t/speed+k*1.047; emoji(DECOR[i],x+Math.cos(a)*130,y+Math.sin(a)*100,26); }
+    cx.font = 'bold 22px Georgia'; cx.fillText(map.NAMES[i],x,y+r[3]/2-14);
+  });
+  map.STATIONS.forEach(([x,y],i) => {
+    const mine = S.me.chores.includes(i), fix = S.ride && i===2;
+    if (mine || fix) circle(x,y,28+Math.sin(t/150)*5, fix ? '#ff3b3b' : '#ffd23f');
+    emoji(fix ? '🛑' : i===4 ? '' : '🧰',x,y+10,30);
+  });
+  emoji('🔔',...map.C[4],44);
+  S.prints.forEach(([x,y]) => { circle(x-6,y+24,5,'#ff77c8'); circle(x+7,y+30,5,'#ff77c8'); });
+  S.bodies.forEach(({pos:[x,y]}) => { emoji('😵',x,y+10,44); emoji('💫',x+Math.cos(t/200)*25,y-24,24); });
+  S.players.forEach(p => p.pos && figure(p,t));
+  cx.restore();
+  if (S.phase==='play' && S.sight < 2000) {
+    const g = cx.createRadialGradient(450,300,S.sight*.6,450,300,S.sight);
+    g.addColorStop(0,'rgba(10,3,20,0)'); g.addColorStop(1,'rgba(10,3,20,.93)');
+    cx.fillStyle = g; cx.fillRect(0,0,900,600);
+  }
+  cx.fillStyle = 'rgba(0,0,0,.6)'; cx.fillRect(690,10,200,135);
+  rooms.forEach(([x,y,w,h]) => { cx.fillStyle = '#8a6fa8'; cx.fillRect(690+x/10,12+y/10,w/10,h/10); });
+  S.me.chores.forEach(i => circle(690+map.C[i][0]/10,12+map.C[i][1]/10,5,'#ffd23f'));
+  circle(690+mx/10,12+my/10,4,'#fff');
+  if (S.ride) { cx.fillStyle = '#ff6b6b'; cx.font = 'bold 26px sans-serif'; cx.fillText(`Runaway wheel! ${S.ride}s`,450,40); }
+}
+(function loop(t) { if (S && map) draw(t); requestAnimationFrame(loop); })(0);
+
+let timer;
+function closeMini() { clearInterval(timer); $('mini').hidden = true; }
+function mini(job) {
+  const m = $('mini'), began = Date.now(), kind = job%3;
+  closeMini(); m.hidden = false;
+  const win = () => { closeMini(); setTimeout(() => act({type:'done'}), Math.max(0,1700-(Date.now()-began))); };
+  const make = (label,fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => fn(b); m.append(b); return b; };
+  m.innerHTML = `<p>${['Pop every balloon','Tap the tickets in order, 1 to 8','Hit Strike while the bell glows, 3 times'][kind]}</p>`;
+  if (kind===0) for (let i=0;i<8;i++) {
+    const b = make('🎈',b => { b.remove(); if (!m.querySelector('button')) win(); });
+    b.style.cssText = `position:absolute;left:${i*11+3}%;top:${60+Math.random()*100}px;font-size:28px`;
+  }
+  if (kind===1) { let next = 1; [1,2,3,4,5,6,7,8].sort(() => Math.random()-.5).forEach(n => make('🎟️ '+n,b => { if (n===next) { b.disabled = true; if (++next>8) win(); } })); }
+  if (kind===2) {
+    let hits = 0, n = 0; const light = document.createElement('h2'); m.append(light);
+    timer = setInterval(() => { n++; light.textContent = n%8<3 ? '🔔✨' : '⚫'; },130);
+    make('Strike',() => { hits = n%8<3 ? hits+1 : 0; if (hits>2) win(); });
+  }
+}
+
+function steer() {
+  if (!S || S.phase!=='play') { last = '0,0'; return; }
+  let dx = !!(keys.d||keys.arrowright) - !!(keys.a||keys.arrowleft);
+  let dy = !!(keys.s||keys.arrowdown) - !!(keys.w||keys.arrowup);
+  if (point) {
+    const x = point[0]-450, y = point[1]-300;
+    dx = Math.abs(x) > 15 ? Math.sign(x) : 0; dy = Math.abs(y) > 15 ? Math.sign(y) : 0;
+  }
+  if (dx||dy) closeMini();
+  if (last !== dx+','+dy) { last = dx+','+dy; act({type:'move', dx, dy}); }
+}
+setInterval(steer, 60);
+
+addEventListener('keydown', e => {
+  if (e.target.tagName==='INPUT' || !map) return;
+  const k = e.key.toLowerCase(), a = {e:'use', r:'report', q:'snuff', v:'passage', b:'blackout', f:'ride', g:'mask'}[k];
+  if (k.startsWith('arrow')) e.preventDefault();
+  keys[k] = true;
+  if (a && !e.repeat) act({type:a});
+});
+addEventListener('keyup', e => delete keys[e.key.toLowerCase()]);
+addEventListener('blur', () => { keys = {}; point = null; });
+
+const aim = e => { const r = $('cv').getBoundingClientRect(); point = [(e.clientX-r.left)*900/r.width, (e.clientY-r.top)*600/r.height]; };
+$('cv').onpointerdown = e => { $('cv').setPointerCapture(e.pointerId); aim(e); };
+$('cv').onpointermove = e => point && aim(e);
+$('cv').onpointerup = $('cv').onpointercancel = () => point = null;
+</script>
+</html>
