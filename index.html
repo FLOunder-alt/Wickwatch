@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wickwatch</title>
+<style>
+:root{--night:#161a33;--stone:#3b3f5c;--flame:#ffb13d;--wax:#f3ead7;--blood:#c8455f}
+body{margin:0 auto;max-width:920px;padding:12px;background:var(--night);color:var(--wax);font:16px/1.45 Georgia,serif}
+h1{color:var(--flame);margin:0 0 8px;font-weight:400;font-size:2rem}
+canvas{width:100%;background:#0b0d1c;border:3px solid var(--stone);border-radius:12px;touch-action:none}
+button,input{font:inherit;padding:9px 14px;margin:3px;border-radius:6px;border:1px solid var(--stone);background:var(--stone);color:var(--wax)}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--flame)}
+</style>
+<h1>Wickwatch</h1>
+<div id="join">
+  <p>Keepers light the braziers. Hidden Snuffers put out the keepers.</p>
+  <input id="name" placeholder="Your name" maxlength="12">
+  <input id="room" placeholder="Room code (blank = new)" maxlength="4">
+  <button id="go">Enter the keep</button>
+  <p id="err" role="alert"></p>
+</div>
+<div id="game" hidden>
+  <div id="top"></div>
+  <canvas id="cv" width="900" height="600"></canvas>
+  <div id="btns"></div>
+  <div id="panel"></div>
+  <form id="chat" hidden><input id="msg" maxlength="120" placeholder="Say something"><button>Send</button></form>
+  <div id="log" aria-live="polite"></div>
+</div>
+<script>
+const $ = id => document.getElementById(id), cx = $('cv').getContext('2d');
+const COLORS = ['#e4572e','#4f9dde','#7bc96f','#f2c14e','#b57edc','#ff8fb1','#4fd1c5','#f0f0f0','#a9744f','#8a93a8'];
+let map, S, es, last = '0,0', keys = {}, point = null;
+
+const act = m => fetch('/act', {method:'POST', body:JSON.stringify({...m, room:map.code, key:map.key})});
+const set = (id,html) => { const e = $(id); if (e.h !== html) e.innerHTML = e.h = html; };
+
+$('go').onclick = () => {
+  es = new EventSource(`/events?name=${encodeURIComponent($('name').value)}&room=${encodeURIComponent($('room').value)}`);
+  es.onmessage = e => {
+    const d = JSON.parse(e.data);
+    if (d.error) { es.close(); $('err').textContent = d.error; return; }
+    if (d.hello) { map = d.hello; $('join').hidden = true; $('game').hidden = false; return; }
+    S = d; ui(); draw();
+  };
+  es.onerror = () => { es.close(); $('join').hidden = false; $('game').hidden = true; $('err').textContent = 'Connection lost. Join again.'; };
+};
+
+const btn = (a,label,id='') => `<button data-a="${a}" data-id="${id}">${label}</button>`;
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-a]');
+  if (b) act({type:b.dataset.a, id:+b.dataset.id});
+});
+$('chat').onsubmit = e => { e.preventDefault(); act({type:'chat', text:$('msg').value}); $('msg').value = ''; };
+
+function ui() {
+  const me = S.me, idle = S.phase==='lobby' || S.phase==='over', snuf = me.role==='snuffer';
+  set('top', idle ? `Room <b>${S.code}</b>. Share this code with friends. ${S.players.length}/10 players.` :
+    `You are a <b>${snuf ? 'Snuffer' : 'Keeper'}</b>${me.alive ? '' : ' (ghost)'}. Braziers left: ${S.left}. ` +
+    (snuf ? `Snuff ready in ${me.cd}s.` : `Your chores: ${me.chores.map(r => map.NAMES[r]).join(', ') || 'done'}.`) + (me.busy ? ' <b>Working…</b>' : ''));
+  set('btns', idle ? (S.you===S.host ? btn('bot','Add bot')+btn('start','Start game') : 'Waiting for the host to start.') :
+    S.phase!=='play' ? '' : btn('use','Use (E)') + btn('report','Report (R)') +
+    (snuf && me.alive ? btn('snuff','Snuff (Q)')+btn('passage','Passage (V)')+btn('blackout','Blackout (B)') : ''));
+  const list = S.players.map(p => {
+    const label = p.name + (p.id===S.you ? ' (you)' : '') + (p.snuffer ? ', Snuffer' : '') + (p.alive ? '' : ', out') + (p.voted && S.phase==='council' ? ' ✓' : '');
+    return S.phase==='council' && me.alive && p.alive ? btn('vote','Vote '+label,p.id) : `<span style="color:${COLORS[(p.id-1)%10]}">● ${label}</span> `;
+  }).join('');
+  set('panel', S.phase==='play' ? '' : (S.phase==='council' ? `<p>Council. <span>Vote before time runs out.</span></p>${me.alive ? btn('vote','Skip vote',0) : ''}` : '') + list);
+  if (S.phase==='council') $('top').textContent = `Council ends in ${S.t}s`, $('top').h = null;
+  $('chat').hidden = S.phase==='play';
+  set('log', S.log.map(t => `<div>${t}</div>`).join(''));
+}
+
+function figure([x,y],color,name,alpha) {
+  cx.globalAlpha = alpha; cx.fillStyle = color;
+  cx.beginPath(); cx.moveTo(x,y-16); cx.lineTo(x+13,y+15); cx.lineTo(x-13,y+15); cx.fill();
+  cx.beginPath(); cx.arc(x,y-12,8,0,7); cx.fill();
+  cx.fillStyle = '#161a33'; cx.fillRect(x-4,y-13,8,5);
+  cx.fillStyle = '#ffb13d'; cx.fillRect(x+11,y,6,8);
+  cx.fillStyle = '#f3ead7'; cx.fillText(name,x,y-25); cx.globalAlpha = 1;
+}
+
+function draw() {
+  cx.clearRect(0,0,900,600); cx.textAlign = 'center'; cx.font = '14px Georgia';
+  cx.fillStyle = '#2b2f4a';
+  [...map.ROOMS, ...map.HALLS].forEach(r => cx.fillRect(...r));
+  map.C.forEach(([x,y],i) => { cx.fillStyle = '#8a8fb5'; cx.fillText(map.NAMES[i],x,y+70); });
+  map.STATIONS.forEach(([x,y],i) => {
+    cx.fillStyle = S.me.chores.includes(i) ? '#ffb13d' : '#585d80';
+    cx.beginPath(); cx.arc(x,y,11,0,7); cx.fill();
+  });
+  const [bx,by] = map.C[1];
+  cx.strokeStyle = '#ffb13d'; cx.strokeRect(bx-15,by-15,30,30); cx.fillStyle = '#f3ead7'; cx.fillText('Bell',bx,by+30);
+  S.bodies.forEach(({pos:[x,y]}) => { cx.fillStyle = '#c8455f'; cx.fillRect(x-14,y,28,12); cx.fillText('cold lantern',x,y-6); });
+  S.players.forEach(p => p.pos && figure(p.pos, COLORS[(p.id-1)%10], p.name, p.alive ? 1 : .4));
+  if (S.phase==='play' && S.sight < 2000) {
+    const [x,y] = S.me.pos, g = cx.createRadialGradient(x,y,S.sight*.6,x,y,S.sight);
+    g.addColorStop(0,'rgba(5,6,15,0)'); g.addColorStop(1,'rgba(5,6,15,.88)');
+    cx.fillStyle = g; cx.fillRect(0,0,900,600);
+  }
+}
+
+function steer() {
+  if (!S || S.phase!=='play') { last = '0,0'; return; }
+  let dx = !!(keys.d||keys.arrowright) - !!(keys.a||keys.arrowleft);
+  let dy = !!(keys.s||keys.arrowdown) - !!(keys.w||keys.arrowup);
+  if (point) {
+    const x = point[0]-S.me.pos[0], y = point[1]-S.me.pos[1];
+    dx = Math.abs(x) > 15 ? Math.sign(x) : 0; dy = Math.abs(y) > 15 ? Math.sign(y) : 0;
+  }
+  if (last !== dx+','+dy) { last = dx+','+dy; act({type:'move', dx, dy}); }
+}
+setInterval(steer, 60);
+
+addEventListener('keydown', e => {
+  if (e.target.tagName==='INPUT' || !map) return;
+  const k = e.key.toLowerCase(), a = {e:'use', r:'report', q:'snuff', v:'passage', b:'blackout'}[k];
+  if (k.startsWith('arrow')) e.preventDefault();
+  keys[k] = true;
+  if (a && !e.repeat) act({type:a});
+});
+addEventListener('keyup', e => delete keys[e.key.toLowerCase()]);
+addEventListener('blur', () => { keys = {}; point = null; });
+
+const aim = e => { const r = $('cv').getBoundingClientRect(); point = [(e.clientX-r.left)*900/r.width, (e.clientY-r.top)*600/r.height]; };
+$('cv').onpointerdown = e => { $('cv').setPointerCapture(e.pointerId); aim(e); };
+$('cv').onpointermove = e => point && aim(e);
+$('cv').onpointerup = $('cv').onpointercancel = () => point = null;
+</script>
+</html>
